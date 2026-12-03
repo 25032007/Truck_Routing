@@ -1,0 +1,99 @@
+"""Hourly forecasts from Open-Meteo, fetched in batches and cached by grid cell."""
+
+from datetime import datetime, timezone
+from math import ceil
+
+import requests
+from django.core.cache import cache
+
+from .errors import TripError, UpstreamError
+
+FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
+MAX_FORECAST_DAYS = 16
+BATCH_SIZE = 100
+FIELDS = ("wind_speed_10m", "rain", "showers", "snowfall")
+
+
+def snap(point, resolution) -> tuple:
+    return tuple(round(round(v / resolution) * resolution, 4) for v in point)
+
+
+def pick_resolution(points, max_cells=400, choices=(0.1, 0.25, 0.5, 1.0)) -> float:
+    """Finest grid that stays inside the free tier's per-minute limit."""
+    for resolution in choices:
+        if len({snap(p, resolution) for p in points}) <= max_cells:
+            return resolution
+    return choices[-1]
+
+
+def _forecast_days(until: float) -> int:
+    now = datetime.now(timezone.utc)
+    midnight = now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+    return max(1, min(MAX_FORECAST_DAYS, int((until - midnight) // 86400) + 2))
+
+
+def _request(cells, days) -> list:
+    params = {
+        "latitude": ",".join(str(lat) for lat, _ in cells),
+        "longitude": ",".join(str(lng) for _, lng in cells),
+        "hourly": ",".join(FIELDS),
+        "wind_speed_unit": "mph",
+        "precipitation_unit": "inch",
+        "timeformat": "unixtime",
+        "forecast_days": days,
+    }
+    try:
+        response = requests.get(FORECAST_URL, params=params, timeout=30)
+        if response.status_code == 429:
+            raise UpstreamError("Weather request limit reached. Try again in a minute")
+        response.raise_for_status()
+        data = response.json()
+    except (requests.RequestException, ValueError):
+        raise UpstreamError("Could not load the weather forecast") from None
+    results = data if isinstance(data, list) else [data]
+    if len(results) != len(cells):
+        raise UpstreamError("The weather provider returned incomplete data")
+    return [item["hourly"] for item in results]
+
+
+def get_forecasts(cells, until: float) -> dict:
+    """Map each (lat, lng) cell to its hourly series, covering time `until`."""
+    keys = {cell: f"wx:{cell[0]}:{cell[1]}" for cell in set(cells)}
+    cached = cache.get_many(keys.values())
+    found = {
+        cell: cached[key]
+        for cell, key in keys.items()
+        if key in cached and cached[key]["time"][-1] >= until
+    }
+    missing = sorted(set(keys) - set(found))
+    days = _forecast_days(until)
+    for start in range(0, len(missing), BATCH_SIZE):
+        batch = missing[start : start + BATCH_SIZE]
+        fresh = dict(zip(batch, _request(batch, days)))
+        cache.set_many({keys[c]: s for c, s in fresh.items()}, 30 * 60)
+        found.update(fresh)
+    return found
+
+
+def conditions_at(series: dict, timestamp: float) -> dict:
+    """Wind is instantaneous (nearest hour). Rain and snow are totals for the
+    preceding hour, so use the hour that ends at or after the timestamp."""
+    first = series["time"][0]
+    wind_index = int((timestamp - first) / 3600 + 0.5)
+    rate_index = ceil((timestamp - first) / 3600)
+    try:
+        if wind_index < 0 or rate_index < 0:
+            raise IndexError
+        wind = series["wind_speed_10m"][wind_index]
+        rain = series["rain"][rate_index]
+        showers = series["showers"][rate_index]
+        snow = series["snowfall"][rate_index]
+    except IndexError:
+        raise TripError("The trip goes beyond the available forecast") from None
+    if None in (wind, rain, showers, snow):
+        raise TripError("Weather data is unavailable for part of this trip")
+    return {
+        "wind_mph": wind,
+        "rain_in_hr": round(rain + showers, 3),
+        "snow_in_hr": snow,
+    }
