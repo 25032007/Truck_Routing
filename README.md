@@ -21,7 +21,17 @@ Helps a truck driver pick the safest route based on weather, load weight and tra
 
 ## Run locally
 
-You need Python 3.10+, Node 20.19+ or 22.12+, and a [TomTom API key](https://developer.tomtom.com/).
+With Docker (single command):
+
+```bash
+cp backend/.env.example backend/.env   # Windows: copy backend\.env.example backend\.env
+# add your TOMTOM_API_KEY to backend/.env
+docker compose up --build
+```
+
+Open http://localhost:5173.
+
+Or run backend and frontend directly (requires Python 3.10+, Node 20.19+ or 22.12+, and a [TomTom API key](https://developer.tomtom.com/)):
 
 Backend:
 
