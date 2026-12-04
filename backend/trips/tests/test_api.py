@@ -1,7 +1,7 @@
 """End-to-end tests with the TomTom and Open-Meteo calls faked."""
 
 from datetime import timedelta
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import requests
 from django.core.cache import cache
@@ -217,10 +217,80 @@ class ApiTests(SimpleTestCase):
                 return FakeResponse({}, status=429)
             return working(url, params, timeout)
 
-        with patch("requests.get", limited):
+        with patch("requests.get", limited), patch("time.sleep") as sleep:
             response = self.plan()
         self.assertEqual(response.status_code, 502)
         self.assertIn("limit", response.json()["error"])
+        self.assertEqual(sleep.call_args_list, [call(2), call(4)])
+
+        # Failed requests must not be cached.
+        with patch("requests.get", working):
+            self.assertEqual(self.plan().status_code, 200)
+
+    def test_weather_retries_on_429_then_succeeds(self):
+        working = fake_get()
+        weather_calls = 0
+
+        def flaky(url, params, timeout):
+            nonlocal weather_calls
+            if "open-meteo" in url:
+                weather_calls += 1
+                if weather_calls == 1:
+                    return FakeResponse({}, status=429)
+            return working(url, params, timeout)
+
+        with patch("requests.get", flaky), patch("time.sleep") as sleep:
+            response = self.plan()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(weather_calls, 2)
+        self.assertEqual(sleep.call_args_list, [call(2)])
+
+    def test_weather_retries_on_5xx_then_succeeds(self):
+        working = fake_get()
+        weather_calls = 0
+
+        def flaky(url, params, timeout):
+            nonlocal weather_calls
+            if "open-meteo" in url:
+                weather_calls += 1
+                if weather_calls == 1:
+                    return FakeResponse({}, status=503)
+            return working(url, params, timeout)
+
+        with patch("requests.get", flaky), patch("time.sleep") as sleep:
+            response = self.plan()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(weather_calls, 2)
+        self.assertEqual(sleep.call_args_list, [call(2)])
+
+    def test_plan_and_heatmap_share_weather_cache(self):
+        working = fake_get()
+        requested_cells = []
+
+        def recording(url, params, timeout):
+            if "open-meteo" in url:
+                lats = [float(v) for v in params["latitude"].split(",")]
+                lngs = [float(v) for v in params["longitude"].split(",")]
+                requested_cells.append(set(zip(lats, lngs)))
+            return working(url, params, timeout)
+
+        with patch("requests.get", recording):
+            self.assertEqual(self.plan().status_code, 200)
+            body = {
+                "routes": [[[-100, 35], [-97, 35]]],
+                "departure_time": self.departure,
+                "load_weight_lb": 20_000,
+            }
+            response = self.client.post(
+                "/api/heatmap/", body, content_type="application/json"
+            )
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(len(requested_cells), 2)
+        plan_cells, heatmap_cells = requested_cells
+        # Cells already fetched by plan (like endpoints (35.0, -100.0) and (35.0, -97.0)) are reused.
+        self.assertIn((35.0, -100.0), plan_cells)
+        self.assertIn((35.0, -97.0), plan_cells)
+        self.assertTrue(plan_cells.isdisjoint(heatmap_cells))
 
     def test_heatmap(self):
         body = {
@@ -234,6 +304,6 @@ class ApiTests(SimpleTestCase):
             )
         self.assertEqual(response.status_code, 200, response.content)
         features = response.json()["grid"]["features"]
-        self.assertTrue(0 < len(features) <= 150)
+        self.assertTrue(0 < len(features) <= 100)
         self.assertEqual(len(features[0]["properties"]), 49)
         self.assertEqual(features[0]["properties"]["h48"], 0)

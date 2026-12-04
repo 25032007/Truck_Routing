@@ -1,5 +1,6 @@
 """Hourly forecasts from Open-Meteo, fetched in batches and cached by grid cell."""
 
+import time
 from datetime import datetime, timezone
 from math import ceil
 
@@ -11,6 +12,7 @@ from .errors import TripError, UpstreamError
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 MAX_FORECAST_DAYS = 16
 BATCH_SIZE = 100
+RETRY_DELAYS = (2, 4)
 FIELDS = ("wind_speed_10m", "rain", "showers", "snowfall")
 
 
@@ -29,7 +31,7 @@ def pick_resolution(points, max_cells=400, choices=(0.1, 0.25, 0.5, 1.0)) -> flo
 def _forecast_days(until: float) -> int:
     now = datetime.now(timezone.utc)
     midnight = now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
-    return max(1, min(MAX_FORECAST_DAYS, int((until - midnight) // 86400) + 2))
+    return max(1, min(MAX_FORECAST_DAYS, int((until - midnight) // 86400) + 4))
 
 
 def _request(cells, days) -> list:
@@ -42,14 +44,20 @@ def _request(cells, days) -> list:
         "timeformat": "unixtime",
         "forecast_days": days,
     }
-    try:
-        response = requests.get(FORECAST_URL, params=params, timeout=30)
-        if response.status_code == 429:
-            raise UpstreamError("Weather request limit reached. Try again in a minute")
-        response.raise_for_status()
-        data = response.json()
-    except (requests.RequestException, ValueError):
-        raise UpstreamError("Could not load the weather forecast") from None
+    for attempt in range(len(RETRY_DELAYS) + 1):
+        try:
+            response = requests.get(FORECAST_URL, params=params, timeout=30)
+            if response.status_code == 429 or response.status_code >= 500:
+                if attempt < len(RETRY_DELAYS):
+                    time.sleep(RETRY_DELAYS[attempt])
+                    continue
+                if response.status_code == 429:
+                    raise UpstreamError("Weather request limit reached. Try again in a minute")
+            response.raise_for_status()
+            data = response.json()
+            break
+        except (requests.RequestException, ValueError):
+            raise UpstreamError("Could not load the weather forecast") from None
     results = data if isinstance(data, list) else [data]
     if len(results) != len(cells):
         raise UpstreamError("The weather provider returned incomplete data")
