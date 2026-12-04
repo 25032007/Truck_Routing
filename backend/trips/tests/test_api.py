@@ -43,7 +43,7 @@ def tomtom_route(bend, travel_mode="truck"):
 def fake_get(windy_latitude=None, routes=None):
     routes = routes or [tomtom_route(0), tomtom_route(0.5), tomtom_route(-0.5)]
 
-    def get(url, params, timeout):
+    def get(url, params=None, timeout=30, **kwargs):
         if "geocode" in url:
             name = url.rsplit("/", 1)[1].removesuffix(".json")
             lng = -100 if name == "Start" else -97
@@ -52,6 +52,8 @@ def fake_get(windy_latitude=None, routes=None):
         if "calculateRoute" in url:
             # Via point requests find nothing new.
             return FakeResponse({}, 400) if "circle(" in url else FakeResponse({"routes": routes})
+        if "weather.gov" in url:
+            return FakeResponse({}, 404)
         latitudes = [float(v) for v in params["latitude"].split(",")]
         today = timezone.now().replace(hour=0, minute=0, second=0, microsecond=0)
         hours = params["forecast_days"] * 24
@@ -212,10 +214,10 @@ class ApiTests(SimpleTestCase):
     def test_weather_limit_gives_clear_error(self):
         working = fake_get()
 
-        def limited(url, params, timeout):
+        def limited(url, params=None, timeout=30, **kwargs):
             if "open-meteo" in url:
                 return FakeResponse({}, status=429)
-            return working(url, params, timeout)
+            return working(url, params, timeout, **kwargs)
 
         with patch("requests.get", limited), patch("time.sleep") as sleep:
             response = self.plan()
@@ -231,13 +233,13 @@ class ApiTests(SimpleTestCase):
         working = fake_get()
         weather_calls = 0
 
-        def flaky(url, params, timeout):
+        def flaky(url, params=None, timeout=30, **kwargs):
             nonlocal weather_calls
             if "open-meteo" in url:
                 weather_calls += 1
                 if weather_calls == 1:
                     return FakeResponse({}, status=429)
-            return working(url, params, timeout)
+            return working(url, params, timeout, **kwargs)
 
         with (
             patch("requests.get", flaky),
@@ -253,10 +255,10 @@ class ApiTests(SimpleTestCase):
     def test_weather_429_logs_provider_reason(self):
         working = fake_get()
 
-        def limited(url, params, timeout):
+        def limited(url, params=None, timeout=30, **kwargs):
             if "open-meteo" in url:
                 return FakeResponse({"error": True, "reason": "Minutely API request limit exceeded."}, status=429)
-            return working(url, params, timeout)
+            return working(url, params, timeout, **kwargs)
 
         with (
             patch("requests.get", limited),
@@ -268,17 +270,47 @@ class ApiTests(SimpleTestCase):
         self.assertIn("limit", response.json()["error"])
         self.assertTrue(any("Minutely API request limit exceeded." in msg for msg in logs.output))
 
+    def test_weather_falls_back_to_nws_on_429(self):
+        working = fake_get()
+        start = timezone.now().replace(minute=0, second=0, microsecond=0)
+        valid_time = f"{start.isoformat()}/PT12H"
+
+        def with_nws(url, params=None, timeout=30, **kwargs):
+            if "open-meteo" in url:
+                return FakeResponse({"reason": "Daily API request limit exceeded."}, status=429)
+            if "api.weather.gov/points/" in url:
+                return FakeResponse(
+                    {"properties": {"forecastGridData": "https://api.weather.gov/gridpoints/OUN/1,1"}}
+                )
+            if "api.weather.gov/gridpoints/" in url:
+                return FakeResponse(
+                    {
+                        "properties": {
+                            "windSpeed": {"uom": "wmoUnit:km_h-1", "values": [{"validTime": valid_time, "value": 16.09}]},
+                            "quantitativePrecipitation": {"uom": "wmoUnit:mm", "values": [{"validTime": valid_time, "value": 0.0}]},
+                            "snowfallAmount": {"uom": "wmoUnit:mm", "values": [{"validTime": valid_time, "value": 0.0}]},
+                        }
+                    }
+                )
+            return working(url, params, timeout, **kwargs)
+
+        with patch("requests.get", with_nws), patch("time.sleep"):
+            response = self.plan()
+        self.assertEqual(response.status_code, 200, response.content)
+        first_cp = response.json()["routes"][0]["checkpoints"][0]
+        self.assertAlmostEqual(first_cp["wind_mph"], 10.0, delta=0.1)
+
     def test_weather_retries_on_5xx_then_succeeds(self):
         working = fake_get()
         weather_calls = 0
 
-        def flaky(url, params, timeout):
+        def flaky(url, params=None, timeout=30, **kwargs):
             nonlocal weather_calls
             if "open-meteo" in url:
                 weather_calls += 1
                 if weather_calls == 1:
                     return FakeResponse({}, status=503)
-            return working(url, params, timeout)
+            return working(url, params, timeout, **kwargs)
 
         with patch("requests.get", flaky), patch("time.sleep") as sleep:
             response = self.plan()
