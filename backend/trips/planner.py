@@ -102,8 +102,8 @@ def plan_trip(origin, destination, departure_time, load_weight_lb, interval_mile
         approx = max(1, round(other_miles))
         unit = "mile" if approx == 1 else "miles"
         warnings.append(
-            f"About {approx} {unit} of this route may not be approved for trucks, "
-            "near the start or end."
+            f"About {approx} {unit} of this route may not be approved for trucks. "
+            "Check local truck restrictions before you go."
         )
     if len(ranked) < 3:
         warnings.append(f"Only {len(ranked)} different truck route(s) found.")
