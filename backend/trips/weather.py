@@ -1,7 +1,6 @@
 """Hourly forecasts from Open-Meteo, fetched in batches and cached by grid cell."""
 
 import logging
-import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -15,24 +14,12 @@ from .errors import TripError, UpstreamError
 logger = logging.getLogger(__name__)
 
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
-NWS_POINTS_URL = "https://api.weather.gov/points/{lat},{lng}"
-NWS_HEADERS = {"User-Agent": "TruckRouting/1.0", "Accept": "application/geo+json"}
+METNO_URL = "https://api.met.no/weatherapi/locationforecast/2.0/compact"
+METNO_HEADERS = {"User-Agent": "TruckRouting/1.0"}
 MAX_FORECAST_DAYS = 16
 BATCH_SIZE = 100
 RETRY_DELAYS = (2, 4)
 FIELDS = ("wind_speed_10m", "rain", "showers", "snowfall")
-_DUR_RE = re.compile(r"P(?:(\d+)D)?(?:T(?:(\d+)H)?)?")
-_SPEED_TO_MPH = {
-    "wmoUnit:km_h-1": 0.621371,
-    "wmoUnit:kn": 1.15078,
-    "wmoUnit:kt": 1.15078,
-    "wmoUnit:m_s-1": 2.23694,
-}
-_DEPTH_TO_IN = {
-    "wmoUnit:mm": 0.0393701,
-    "wmoUnit:cm": 0.393701,
-    "wmoUnit:m": 39.3701,
-}
 
 
 def snap(point, resolution) -> tuple:
@@ -61,44 +48,40 @@ def _rate_limit_reason(response) -> str:
     return body.get("reason", "unknown") if isinstance(body, dict) else "unknown"
 
 
-def _expand_nws_series(series_obj, is_rate: bool) -> dict[int, float]:
-    if not isinstance(series_obj, dict):
-        return {}
-    uom = series_obj.get("uom", "")
-    scale = (_DEPTH_TO_IN if is_rate else _SPEED_TO_MPH).get(uom, 1.0)
-    out = {}
-    for item in series_obj.get("values", []):
-        val = item.get("value")
-        if val is None or "/" not in item.get("validTime", ""):
-            continue
-        start_str, dur_str = item["validTime"].split("/", 1)
-        start_ts = int(datetime.fromisoformat(start_str).timestamp())
-        start_ts -= start_ts % 3600
-        match = _DUR_RE.fullmatch(dur_str)
-        hours = max(1, int(match.group(1) or 0) * 24 + int(match.group(2) or 0)) if match else 1
-        converted = float(val) * scale / (hours if is_rate else 1)
-        for h in range(hours):
-            out[start_ts + h * 3600] = converted
-    return out
-
-
-def _fetch_nws_cell(cell) -> dict:
+def _fetch_metno_cell(cell) -> dict:
     lat, lng = cell
-    point_resp = requests.get(
-        NWS_POINTS_URL.format(lat=lat, lng=lng), headers=NWS_HEADERS, timeout=15
+    resp = requests.get(
+        METNO_URL,
+        params={"lat": round(lat, 4), "lon": round(lng, 4)},
+        headers=METNO_HEADERS,
+        timeout=15,
     )
-    point_resp.raise_for_status()
-    grid_url = point_resp.json()["properties"]["forecastGridData"]
-    grid_resp = requests.get(grid_url, headers=NWS_HEADERS, timeout=15)
-    grid_resp.raise_for_status()
-    props = grid_resp.json()["properties"]
+    resp.raise_for_status()
+    series = resp.json()["properties"]["timeseries"]
+    if not series:
+        raise UpstreamError("MET Norway returned no forecast data")
 
-    wind_map = _expand_nws_series(props.get("windSpeed"), is_rate=False)
+    wind_map, rain_map, snow_map = {}, {}, {}
+    for entry in series:
+        ts = int(datetime.fromisoformat(entry["time"].replace("Z", "+00:00")).timestamp())
+        ts -= ts % 3600
+        data = entry["data"]
+        instant = data.get("instant", {}).get("details", {})
+        if "wind_speed" in instant:
+            wind_map[ts] = float(instant["wind_speed"]) * 2.23694
+        temp_c = instant.get("air_temperature", 10.0)
+
+        for key, span in (("next_1_hours", 1), ("next_6_hours", 6)):
+            block = data.get(key)
+            if block and "precipitation_amount" in block.get("details", {}):
+                rate = float(block["details"]["precipitation_amount"]) * 0.0393701 / span
+                target = snow_map if temp_c <= 0 else rain_map
+                for h in range(1, span + 1):
+                    target.setdefault(ts + h * 3600, rate)
+                break
+
     if not wind_map:
-        raise UpstreamError("NWS returned no wind data")
-    rain_map = _expand_nws_series(props.get("quantitativePrecipitation"), is_rate=True)
-    snow_map = _expand_nws_series(props.get("snowfallAmount"), is_rate=True)
-
+        raise UpstreamError("MET Norway returned no wind data")
     times = list(range(min(wind_map), max(wind_map) + 1, 3600))
     wind, last_wind = [], 0.0
     for ts in times:
@@ -111,16 +94,16 @@ def _fetch_nws_cell(cell) -> dict:
         "rain": [round(rain_map.get(ts, 0.0), 4) for ts in times],
         "showers": [0.0] * len(times),
         "snowfall": [round(snow_map.get(ts, 0.0), 4) for ts in times],
-        "source": "nws",
+        "source": "fallback",
     }
 
 
-def _nws_forecasts(cells) -> list:
+def _fallback_forecasts(cells) -> list:
     try:
         with ThreadPoolExecutor(max_workers=min(12, max(1, len(cells)))) as pool:
-            return list(pool.map(_fetch_nws_cell, cells))
+            return list(pool.map(_fetch_metno_cell, cells))
     except (requests.RequestException, ValueError, KeyError, TypeError, UpstreamError):
-        raise UpstreamError("NWS fallback failed") from None
+        raise UpstreamError("Weather fallback failed") from None
 
 
 def _request(cells, days) -> list:
@@ -144,7 +127,7 @@ def _request(cells, days) -> list:
                     continue
                 if response.status_code == 429:
                     try:
-                        return _nws_forecasts(cells)
+                        return _fallback_forecasts(cells)
                     except UpstreamError:
                         raise UpstreamError(
                             "Weather request limit reached. Try again in a minute"

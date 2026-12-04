@@ -112,9 +112,9 @@ def plan_trip(origin, destination, departure_time, load_weight_lb, interval_mile
             f"Long trip: weather uses a {resolution} degree grid "
             "to stay within the free API limit."
         )
-    if any(s.get("source") == "nws" for s in forecasts.values()):
+    if any(s.get("source") == "fallback" for s in forecasts.values()):
         warnings.append(
-            "Weather comes from the US National Weather Service because the main "
+            "Weather comes from MET Norway because the main "
             "forecast service is busy. Values may differ slightly."
         )
     return {

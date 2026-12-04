@@ -124,8 +124,8 @@ frontend/src/
 ## Limitations
 
 - Open-Meteo's free tier is for non-commercial use and is rate limited. Long trips use a coarser weather grid, and shared hosting IPs can reach limits sooner.
-- The app uses Open-Meteo by default and falls back to the US National Weather Service when Open-Meteo is rate-limited.
-- The NWS fallback works for US locations only and is slower than Open-Meteo.
+- The app uses Open-Meteo by default and falls back to MET Norway (`api.met.no`) globally when Open-Meteo is rate-limited.
+- The MET Norway fallback works worldwide (for up to ~9 days) and is slower than Open-Meteo.
 - Caching is in memory, per server process.
 
 ## Deploy

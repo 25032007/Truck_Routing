@@ -52,7 +52,7 @@ def fake_get(windy_latitude=None, routes=None):
         if "calculateRoute" in url:
             # Via point requests find nothing new.
             return FakeResponse({}, 400) if "circle(" in url else FakeResponse({"routes": routes})
-        if "weather.gov" in url:
+        if "met.no" in url:
             return FakeResponse({}, 404)
         latitudes = [float(v) for v in params["latitude"].split(",")]
         today = timezone.now().replace(hour=0, minute=0, second=0, microsecond=0)
@@ -270,38 +270,35 @@ class ApiTests(SimpleTestCase):
         self.assertIn("limit", response.json()["error"])
         self.assertTrue(any("Minutely API request limit exceeded." in msg for msg in logs.output))
 
-    def test_weather_falls_back_to_nws_on_429(self):
+    def test_weather_falls_back_to_metno_on_429(self):
         working = fake_get()
         start = timezone.now().replace(minute=0, second=0, microsecond=0)
-        valid_time = f"{start.isoformat()}/PT12H"
+        timeseries = [
+            {
+                "time": (start + timedelta(hours=h)).isoformat(),
+                "data": {
+                    "instant": {"details": {"air_temperature": 10.0, "wind_speed": 4.4704}},
+                    "next_1_hours": {"details": {"precipitation_amount": 0.0}},
+                },
+            }
+            for h in range(8)
+        ]
 
-        def with_nws(url, params=None, timeout=30, **kwargs):
+        def with_metno(url, params=None, timeout=30, **kwargs):
             if "open-meteo" in url:
                 return FakeResponse({"reason": "Daily API request limit exceeded."}, status=429)
-            if "api.weather.gov/points/" in url:
-                return FakeResponse(
-                    {"properties": {"forecastGridData": "https://api.weather.gov/gridpoints/OUN/1,1"}}
-                )
-            if "api.weather.gov/gridpoints/" in url:
-                return FakeResponse(
-                    {
-                        "properties": {
-                            "windSpeed": {"uom": "wmoUnit:km_h-1", "values": [{"validTime": valid_time, "value": 16.09}]},
-                            "quantitativePrecipitation": {"uom": "wmoUnit:mm", "values": [{"validTime": valid_time, "value": 0.0}]},
-                            "snowfallAmount": {"uom": "wmoUnit:mm", "values": [{"validTime": valid_time, "value": 0.0}]},
-                        }
-                    }
-                )
+            if "api.met.no" in url:
+                return FakeResponse({"properties": {"timeseries": timeseries}})
             return working(url, params, timeout, **kwargs)
 
-        with patch("requests.get", with_nws), patch("time.sleep"):
+        with patch("requests.get", with_metno), patch("time.sleep"):
             response = self.plan()
         self.assertEqual(response.status_code, 200, response.content)
         data = response.json()
         first_cp = data["routes"][0]["checkpoints"][0]
         self.assertAlmostEqual(first_cp["wind_mph"], 10.0, delta=0.1)
         self.assertIn(
-            "Weather comes from the US National Weather Service because the main "
+            "Weather comes from MET Norway because the main "
             "forecast service is busy. Values may differ slightly.",
             data["warnings"],
         )
