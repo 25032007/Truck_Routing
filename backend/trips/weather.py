@@ -111,6 +111,7 @@ def _fetch_nws_cell(cell) -> dict:
         "rain": [round(rain_map.get(ts, 0.0), 4) for ts in times],
         "showers": [0.0] * len(times),
         "snowfall": [round(snow_map.get(ts, 0.0), 4) for ts in times],
+        "source": "nws",
     }
 
 

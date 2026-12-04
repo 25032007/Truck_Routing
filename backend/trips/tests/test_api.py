@@ -297,8 +297,14 @@ class ApiTests(SimpleTestCase):
         with patch("requests.get", with_nws), patch("time.sleep"):
             response = self.plan()
         self.assertEqual(response.status_code, 200, response.content)
-        first_cp = response.json()["routes"][0]["checkpoints"][0]
+        data = response.json()
+        first_cp = data["routes"][0]["checkpoints"][0]
         self.assertAlmostEqual(first_cp["wind_mph"], 10.0, delta=0.1)
+        self.assertIn(
+            "Weather comes from the US National Weather Service because the main "
+            "forecast service is busy. Values may differ slightly.",
+            data["warnings"],
+        )
 
     def test_weather_retries_on_5xx_then_succeeds(self):
         working = fake_get()
