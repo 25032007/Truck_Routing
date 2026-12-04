@@ -12,11 +12,20 @@ const MAP_STYLE = 'https://tiles.openfreemap.org/styles/positron'
 const LABEL_POSITIONS = [0.5, 0.3, 0.7]
 
 function popupHtml(point) {
-  return `<strong>Mile ${Math.round(point.mile)}: ${RISKS[point.risk].label}</strong>
-    <div>ETA ${formatTime(point.eta)}</div>
-    <div>Wind ${Math.round(point.wind_mph)} mph</div>
-    <div>Rain ${point.rain_in_hr.toFixed(2)} in/hr</div>
-    <div>Snow ${point.snow_in_hr.toFixed(2)} in/hr</div>`
+  const risk = RISKS[point.risk]
+  const textColor = point.risk === 1 || point.risk === 2 ? '#0f172a' : '#fff'
+  return `<div class="popup-card">
+    <div class="popup-head">
+      <strong class="mono">Mile ${Math.round(point.mile)}</strong>
+      <span class="popup-chip" style="background:${risk.color};color:${textColor}">${risk.label}</span>
+    </div>
+    <div class="popup-eta">${formatTime(point.eta)}</div>
+    <div class="popup-grid mono">
+      <span>Wind</span><b>${Math.round(point.wind_mph)} mph</b>
+      <span>Rain</span><b>${point.rain_in_hr.toFixed(2)} in/hr</b>
+      <span>Snow</span><b>${point.snow_in_hr.toFixed(2)} in/hr</b>
+    </div>
+  </div>`
 }
 
 function routeLabel(route, selected, onSelect) {

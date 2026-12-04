@@ -1,4 +1,5 @@
 import { formatDuration, formatTime, RISKS, routeName } from '../utils.js'
+import { AlertIcon, CheckCircleIcon } from './Icons.jsx'
 
 // A to-scale picture of the road: longer routes get longer bars.
 function RiskStrip({ route, longest }) {
@@ -22,7 +23,7 @@ function hazards(route) {
     .map(({ label }) => ({ label, miles: Math.round(route.miles_by_risk[label]) }))
     .filter(({ miles }) => miles > 0)
     .map(({ label, miles }) => `${miles} mi ${label}`)
-  return parts.join(', ') || 'No High, Severe or No Travel miles'
+  return parts.join(', ') || 'No High, Severe, or No Travel miles'
 }
 
 export default function RouteList({ plan, selectedId, onSelect }) {
@@ -30,34 +31,46 @@ export default function RouteList({ plan, selectedId, onSelect }) {
   const best = plan.recommended_route_id
 
   return (
-    <section aria-label="Route options">
-      <div className={best ? 'sign' : 'sign warning'}>
-        <h2>{best ? `Take ${routeName(best)}` : 'Delay your trip'}</h2>
-        <p>{plan.recommendation_reason}</p>
+    <section className="route-section" aria-label="Route options">
+      <div className={best ? 'banner' : 'banner warning'}>
+        <span className="banner-icon">{best ? <CheckCircleIcon /> : <AlertIcon />}</span>
+        <div>
+          <h2>{best ? `Take ${routeName(best)}` : 'Delay your trip'}</h2>
+          <p>{plan.recommendation_reason}</p>
+        </div>
       </div>
+
       <p className="places">
-        {plan.origin.label} to {plan.destination.label}
+        <span>{plan.origin.label}</span>
+        <span className="arrow" aria-hidden="true">→</span>
+        <span>{plan.destination.label}</span>
       </p>
+
       {plan.warnings.map((warning) => (
-        <p key={warning} className="notice">{warning}</p>
+        <p key={warning} className="notice warn">
+          <AlertIcon />
+          <span>{warning}</span>
+        </p>
       ))}
+
       <ul className="routes">
         {plan.routes.map((route) => (
           <li key={route.id}>
             <button className="route-card" aria-pressed={route.id === selectedId} onClick={() => onSelect(route.id)}>
-              <span className="row">
+              <span className="row card-head">
                 <strong>{routeName(route.id)}</strong>
                 {route.id === best && <span className="tag">Recommended</span>}
                 {!route.travelable && <span className="tag blocked">Not travelable</span>}
+                <span className="risk-score mono">Risk {route.average_risk.toFixed(2)}/4</span>
               </span>
-              <span className="row stats">
+              <span className="row stats mono">
                 <b>{formatDuration(route.duration_hours)}</b>
-                <b>{Math.round(route.distance_miles)} mi</b>
-                <span>Average risk {route.average_risk.toFixed(2)} of 4</span>
+                <span className="sep">·</span>
+                <b>{Math.round(route.distance_miles).toLocaleString()} mi</b>
+                <span className="arrival">Arrives {formatTime(route.arrival)}</span>
               </span>
               <RiskStrip route={route} longest={longest} />
-              <span>{hazards(route)}</span>
-              <span className="muted">Arrives {formatTime(route.arrival)}</span>
+              <span className="hazard-line">{hazards(route)}</span>
             </button>
           </li>
         ))}
