@@ -1,5 +1,6 @@
 """Hourly forecasts from Open-Meteo, fetched in batches and cached by grid cell."""
 
+import logging
 import time
 from datetime import datetime, timezone
 from math import ceil
@@ -8,6 +9,8 @@ import requests
 from django.core.cache import cache
 
 from .errors import TripError, UpstreamError
+
+logger = logging.getLogger(__name__)
 
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 MAX_FORECAST_DAYS = 16
@@ -34,6 +37,14 @@ def _forecast_days(until: float) -> int:
     return max(1, min(MAX_FORECAST_DAYS, int((until - midnight) // 86400) + 4))
 
 
+def _rate_limit_reason(response) -> str:
+    try:
+        body = response.json()
+    except ValueError:
+        return "unknown"
+    return body.get("reason", "unknown") if isinstance(body, dict) else "unknown"
+
+
 def _request(cells, days) -> list:
     params = {
         "latitude": ",".join(str(lat) for lat, _ in cells),
@@ -47,6 +58,8 @@ def _request(cells, days) -> list:
     for attempt in range(len(RETRY_DELAYS) + 1):
         try:
             response = requests.get(FORECAST_URL, params=params, timeout=30)
+            if response.status_code == 429:
+                logger.warning("Open-Meteo rate limit (429): %s", _rate_limit_reason(response))
             if response.status_code == 429 or response.status_code >= 500:
                 if attempt < len(RETRY_DELAYS):
                     time.sleep(RETRY_DELAYS[attempt])

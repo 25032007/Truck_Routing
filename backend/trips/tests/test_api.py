@@ -239,11 +239,34 @@ class ApiTests(SimpleTestCase):
                     return FakeResponse({}, status=429)
             return working(url, params, timeout)
 
-        with patch("requests.get", flaky), patch("time.sleep") as sleep:
+        with (
+            patch("requests.get", flaky),
+            patch("time.sleep") as sleep,
+            self.assertLogs("trips.weather", level="WARNING") as logs,
+        ):
             response = self.plan()
         self.assertEqual(response.status_code, 200)
         self.assertEqual(weather_calls, 2)
         self.assertEqual(sleep.call_args_list, [call(2)])
+        self.assertTrue(any("429" in msg for msg in logs.output))
+
+    def test_weather_429_logs_provider_reason(self):
+        working = fake_get()
+
+        def limited(url, params, timeout):
+            if "open-meteo" in url:
+                return FakeResponse({"error": True, "reason": "Minutely API request limit exceeded."}, status=429)
+            return working(url, params, timeout)
+
+        with (
+            patch("requests.get", limited),
+            patch("time.sleep"),
+            self.assertLogs("trips.weather", level="WARNING") as logs,
+        ):
+            response = self.plan()
+        self.assertEqual(response.status_code, 502)
+        self.assertIn("limit", response.json()["error"])
+        self.assertTrue(any("Minutely API request limit exceeded." in msg for msg in logs.output))
 
     def test_weather_retries_on_5xx_then_succeeds(self):
         working = fake_get()
