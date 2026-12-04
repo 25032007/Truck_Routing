@@ -2,6 +2,23 @@
 
 Helps a truck driver pick the safest route based on weather, load weight and travel time.
 
+## Live demo
+
+- Live app: `<FRONTEND_URL>`
+- API: `<BACKEND_URL>/api/health/`
+
+## Try it
+
+Try a load of `80000` lb on a long trip (for example, `Los Angeles, CA` to `New York, NY`) to see how load rules and weather change the risk. Results depend on the live forecast.
+
+## Screenshots
+
+![Route comparison](./docs/screenshots/route-comparison.png)
+
+![Corridor weather heatmap](./docs/screenshots/heatmap.png)
+
+![Mobile layout](./docs/screenshots/mobile.png)
+
 ## Features
 
 - Up to 3 truck routes between any origin and destination
