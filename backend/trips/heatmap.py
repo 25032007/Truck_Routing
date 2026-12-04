@@ -6,7 +6,7 @@ from .risk import checkpoint_risk
 from .weather import conditions_at, get_forecasts
 
 HOURS = 48
-MAX_CELLS = 150
+MAX_CELLS = 100
 CELL_SIZES = (0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 5.0)
 
 
