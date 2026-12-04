@@ -42,7 +42,7 @@ def _request(cells, days) -> list:
         "wind_speed_unit": "mph",
         "precipitation_unit": "inch",
         "timeformat": "unixtime",
-        "forecast_days": days,
+        "forecast_days": min(days, MAX_FORECAST_DAYS),
     }
     for attempt in range(len(RETRY_DELAYS) + 1):
         try:

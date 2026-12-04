@@ -292,6 +292,30 @@ class ApiTests(SimpleTestCase):
         self.assertIn((35.0, -97.0), plan_cells)
         self.assertTrue(plan_cells.isdisjoint(heatmap_cells))
 
+    def test_long_trip_14_days_ahead_caps_forecast_days(self):
+        long_route = tomtom_route(0)
+        long_route["summary"] = {
+            "lengthInMeters": 2_400_000,
+            "travelTimeInSeconds": 24 * HOUR,
+        }
+        long_route["guidance"]["instructions"][-1] = {
+            "routeOffsetInMeters": 2_400_000,
+            "travelTimeInSeconds": 24 * HOUR,
+        }
+        working = fake_get(routes=[long_route])
+        seen_days = []
+
+        def recording(url, params, timeout):
+            if "open-meteo" in url:
+                seen_days.append(params["forecast_days"])
+            return working(url, params, timeout)
+
+        far_departure = (timezone.now() + timedelta(days=13, hours=23)).isoformat()
+        with patch("requests.get", recording):
+            response = self.plan(departure_time=far_departure, interval_miles=50)
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(seen_days, [16])
+
     def test_heatmap(self):
         body = {
             "routes": [[[-100, 35], [-97, 35]]],
